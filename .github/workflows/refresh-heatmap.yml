@@ -11,6 +11,8 @@ name: Refresh contribution heatmap
       - "scripts/render_heatmap.py"
       - "scripts/common.py"
       - "scripts/validate_svg.py"
+      - "tests/test_contributions.py"
+      - "tests/test_svg_validation.py"
       - "requirements.txt"
       - "profile.json"
       - ".github/workflows/refresh-heatmap.yml"
@@ -41,6 +43,9 @@ jobs:
 
       - name: Install the two heatmap dependencies
         run: python -m pip install -r requirements.txt
+
+      - name: Test calendar parsing and SVG validation
+        run: python -m unittest discover -s tests -v
 
       - name: Fetch public contribution HTML
         env:

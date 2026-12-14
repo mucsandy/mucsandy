@@ -19,10 +19,11 @@ from fetch_contributions import CalendarError, CalendarRangeError, fetch_calenda
 from render_heatmap import calendar_cells, calendar_stats, month_labels, validate_data
 
 
-def fixture(*, active: dict[int, tuple[int, int]] | None = None, first: date = date(2025, 10, 19), length: int = 368) -> str:
+def fixture(*, active: dict[int, tuple[int, int]] | None = None, first: date = date(2025, 10, 19),
+            length: int = 368, declared_first: date | None = None) -> str:
     active = active or {}
     last = first + timedelta(days=length - 1)
-    parts = [f'<div class="js-calendar-graph" data-from="{first} 00:00:00 UTC" data-to="{last} 23:59:59 UTC">']
+    parts = [f'<div class="js-calendar-graph" data-from="{declared_first or first} 00:00:00 UTC" data-to="{last} 23:59:59 UTC">']
     cells, tips = [], []
     for offset in range(length):
         iso = first + timedelta(days=offset)
@@ -86,6 +87,46 @@ class PublicCalendarTests(unittest.TestCase):
         html = '<h2 id="js-contribution-activity-description">99 contributions in the last year</h2>' + fixture()
         with self.assertRaisesRegex(CalendarError, "sum"):
             parse_contribution_html(html, "mucsandy", fetched_on="2026-10-22")
+
+    def test_sunday_rollover_uses_only_the_53_visible_weeks(self):
+        # Run 49141188911: the HTML advertises one extra Sunday but shows 365 days.
+        html = fixture(first=date(2025, 12, 14), declared_first=date(2025, 12, 7),
+                       length=365, active={0: (2, 1), 364: (5, 3)})
+        html = '<h2 id="js-contribution-activity-description">7 contributions</h2>' + html
+        data = parse_contribution_html(html, "mucsandy", fetched_on="2026-12-13")
+        self.assertEqual(data["calendar_start"], "2025-12-14")
+        self.assertEqual(data["grid_start"], data["calendar_start"])
+        self.assertEqual(data["calendar_end"], "2026-12-13")
+        self.assertEqual(len(data["days"]), 365)
+        self.assertEqual(calendar_stats(data)["total"], 7)
+        cells = calendar_cells(data)
+        self.assertEqual((cells[0]["count"], cells[364]["count"]), (2, 5))
+        self.assertTrue(all(not cell["observed"] for cell in cells[365:]))
+
+    def test_leap_year_can_extend_rollover_to_monday(self):
+        html = fixture(first=date(2023, 3, 5), declared_first=date(2023, 2, 26), length=366)
+        data = parse_contribution_html(html, "mucsandy", fetched_on="2024-03-04")
+        self.assertEqual(data["calendar_end"], "2024-03-04")
+        self.assertIn("2024-02-29", [day["date"] for day in data["days"]])
+        validate_data(data)
+
+    def test_rollover_does_not_allow_arbitrary_ranges_or_bad_data(self):
+        first = date(2025, 12, 14)
+        html = fixture(first=first, declared_first=date(2025, 12, 7), length=365)
+        for label, bad in [
+            ("one day early", html.replace('data-from="2025-12-07', 'data-from="2025-12-13')),
+            ("two weeks early", html.replace('data-from="2025-12-07', 'data-from="2025-11-30')),
+            ("wrong end", html.replace('data-to="2026-12-13', 'data-to="2026-12-14')),
+            ("missing first day", fixture(first=date(2025, 12, 15), declared_first=first, length=364)),
+            ("not a rollover", fixture(first=first, declared_first=date(2025, 12, 7), length=366)),
+        ]:
+            with self.subTest(label=label), self.assertRaises(CalendarRangeError):
+                parse_contribution_html(bad, "mucsandy", fetched_on="2026-12-14")
+        with self.assertRaisesRegex(CalendarError, "missing date"):
+            parse_contribution_html(html.replace('data-date="2026-03-01"', ''), "mucsandy", fetched_on="2026-12-13")
+        with self.assertRaisesRegex(CalendarError, "sum"):
+            parse_contribution_html('<h2 id="js-contribution-activity-description">1 contribution</h2>' + html,
+                                    "mucsandy", fetched_on="2026-12-13")
 
     def test_sunday_columns_and_future_days_keep_missing_values(self):
         data = parsed()

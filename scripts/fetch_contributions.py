@@ -9,6 +9,7 @@ of quietly replacing a real calendar with a plausible but false empty one.
 from __future__ import annotations
 
 import argparse
+from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -68,6 +69,19 @@ def parse_count(tooltip_text: str) -> int:
     return 0 if match.group(1) == "No" else int(match.group(1).replace(",", ""))
 
 
+def _clipped_leading_week(declared_start: date, first: date, last: date) -> bool:
+    """Recognize a 54-week request clipped to GitHub's 53 visible columns."""
+    # The caller already checked continuity and the column count. The first
+    # visible week must be complete, exactly one Sunday after data-from.
+    if first.weekday() != 6 or first - declared_start != timedelta(weeks=1):
+        return False
+    # Only allow that extra week if it contains the date one year ago.
+    # This can also happen on Monday when the window spans a leap day.
+    year = last.year - 1
+    year_ago = date(year, last.month, min(last.day, monthrange(year, last.month)[1]))
+    return declared_start <= year_ago < first
+
+
 def parse_contribution_html(html: str, username: str, *, fetched_on: str | None = None) -> dict[str, Any]:
     """Join each dated cell to exactly one tool-tip by cell id, then validate."""
     source_url = public_url(username)
@@ -123,7 +137,9 @@ def parse_contribution_html(html: str, username: str, *, fetched_on: str | None 
             declared_last = date.fromisoformat(str(graph["data-to"])[:10])
         except ValueError as exc:
             raise CalendarError("Invalid GitHub calendar range metadata.") from exc
-        if (declared_first, declared_last) != (first, last):
+        if declared_last != last or (
+            declared_first != first and not _clipped_leading_week(declared_first, first, last)
+        ):
             raise CalendarRangeError(
                 declared_start=declared_first, declared_end=declared_last,
                 observed_start=first, observed_end=last, cell_count=len(days),
